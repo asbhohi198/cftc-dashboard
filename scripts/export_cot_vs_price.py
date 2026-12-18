@@ -8,7 +8,7 @@ This script:
 4. Calculates regression statistics
 5. Exports to JSON for the dashboard
 
-Run this script weekly after CFTC data releases.
+Run this script after the Wednesday and Friday CFTC releases.
 
 Requirements:
 - Norgate Data Updater (NDU) must be running
@@ -354,12 +354,67 @@ def fetch_cot_data(cftc_code: str, report_type: str) -> pd.DataFrame:
             print(f"    Error fetching {year}: {e}")
             continue
 
+    # Current release file is updated Wednesday and Friday evenings, sometimes
+    # before the annual zip. Same columns as the history files, no header row.
+    current_url = (
+        "https://www.cftc.gov/dea/newcot/FinFutWk.txt"
+        if report_type == "tff"
+        else "https://www.cftc.gov/dea/newcot/c_disagg.txt"
+    )
+    try:
+        response = requests.get(current_url, timeout=60)
+        if response.status_code == 200:
+            for line in response.text.strip().split("\n"):
+                if not line.strip() or "Market_and_Exchange_Names" in line:
+                    continue
+                if report_type == "tff":
+                    if f",{cftc_code}," not in line and f",{cftc_code} ," not in line:
+                        continue
+                elif f'"{cftc_code}"' not in line:
+                    continue
+
+                fields = []
+                current = ""
+                in_quotes = False
+                for char in line:
+                    if char == '"':
+                        in_quotes = not in_quotes
+                    elif char == "," and not in_quotes:
+                        fields.append(current.strip())
+                        current = ""
+                    else:
+                        current += char
+                fields.append(current.strip())
+                if len(fields) < 20:
+                    continue
+
+                def parse_num(s):
+                    cleaned = "".join(c for c in s if c.isdigit() or c == "-" or c == ".")
+                    return float(cleaned) if cleaned else 0
+
+                if report_type == "tff":
+                    mm_long = parse_num(fields[14])
+                    mm_short = parse_num(fields[15])
+                    open_interest = parse_num(fields[7])
+                else:
+                    mm_long = parse_num(fields[13])
+                    mm_short = parse_num(fields[14])
+                    open_interest = parse_num(fields[7])
+                all_records.append({
+                    "date": fields[2],
+                    "mm_net": mm_long - mm_short,
+                    "open_interest": open_interest,
+                })
+    except Exception as e:
+        print(f"    Error fetching current release: {e}")
+
     if not all_records:
         return pd.DataFrame()
 
     df = pd.DataFrame(all_records)
     df['date'] = pd.to_datetime(df['date'])
-    df = df.sort_values('date').drop_duplicates('date')
+    # keep='last' so the current release overwrites the same date from the annual file
+    df = df.sort_values('date').drop_duplicates('date', keep='last')
     df = df.set_index('date')
 
     return df

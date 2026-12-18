@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import JSZip from "jszip";
-import { CFTC_CONTRACTS, COTRecord, parseRow, getCFTCUrl } from "@/lib/cftc";
+import { CFTC_CONTRACTS, COTRecord } from "@/lib/cftc";
+import { fetchCOTHistory } from "@/lib/fetch-cot";
 
 // Contract configurations for G&O
 const GO_CONTRACTS = [
@@ -27,49 +27,7 @@ interface MMSplitData {
 
 // In-memory cache
 const cache: Map<string, { data: COTRecord[]; timestamp: number }> = new Map();
-const CACHE_DURATION = 6 * 60 * 60 * 1000; // 6 hours
-
-async function fetchYearData(year: number, contractCode: string): Promise<COTRecord[]> {
-  const url = getCFTCUrl(year);
-
-  try {
-    const response = await fetch(url, {
-      headers: { "Accept-Encoding": "gzip, deflate" },
-    });
-
-    if (!response.ok) {
-      return [];
-    }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const zip = await JSZip.loadAsync(arrayBuffer);
-
-    const txtFile = Object.keys(zip.files).find(name => name.endsWith('.txt'));
-    if (!txtFile) {
-      return [];
-    }
-
-    const content = await zip.files[txtFile].async("string");
-    const lines = content.split("\n");
-
-    const records: COTRecord[] = [];
-
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      if (!line.includes(`"${contractCode}"`)) continue;
-
-      const record = parseRow(line);
-      if (record) {
-        records.push(record);
-      }
-    }
-
-    return records;
-  } catch {
-    return [];
-  }
-}
+const CACHE_DURATION = 60 * 60 * 1000; // 1 hour
 
 async function fetchContractData(contractCode: string): Promise<COTRecord[]> {
   const cacheKey = `mm_splits_${contractCode}`;
@@ -80,20 +38,8 @@ async function fetchContractData(contractCode: string): Promise<COTRecord[]> {
   }
 
   const currentYear = new Date().getFullYear();
-  // Only fetch last 2 years for speed - we just need latest data
-  const years = [currentYear - 1, currentYear];
-
-  const allRecords: COTRecord[] = [];
-
-  const batchResults = await Promise.all(
-    years.map(year => fetchYearData(year, contractCode))
-  );
-
-  for (const records of batchResults) {
-    allRecords.push(...records);
-  }
-
-  allRecords.sort((a, b) => a.date.localeCompare(b.date));
+  // Recent history is enough for the latest change, plus the current release file
+  const allRecords = await fetchCOTHistory(contractCode, "disagg", { startYear: currentYear - 1 });
 
   cache.set(cacheKey, { data: allRecords, timestamp: Date.now() });
 

@@ -1,55 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import JSZip from "jszip";
-import { CIT_CONTRACTS, CITContractId, CITRecord, COTRecord, parseCITRow, getYearsToFetch, getCITUrl } from "@/lib/cftc";
+import { CIT_CONTRACTS, CITContractId, CITRecord, COTRecord } from "@/lib/cftc";
+import { fetchCITHistory } from "@/lib/fetch-cot";
 
 // In-memory cache
 const cache: Map<string, { data: CITRecord[]; timestamp: number }> = new Map();
 const disaggCache: Map<string, { data: COTRecord[]; timestamp: number }> = new Map();
-const CACHE_DURATION = 6 * 60 * 60 * 1000; // 6 hours
-
-async function fetchYearData(year: number, contractCode: string): Promise<CITRecord[]> {
-  const url = getCITUrl(year);
-
-  try {
-    const response = await fetch(url, {
-      headers: { "Accept-Encoding": "gzip, deflate" },
-    });
-
-    if (!response.ok) {
-      return [];
-    }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const zip = await JSZip.loadAsync(arrayBuffer);
-
-    const txtFile = Object.keys(zip.files).find(name => name.endsWith('.txt'));
-    if (!txtFile) {
-      return [];
-    }
-
-    const content = await zip.files[txtFile].async("string");
-    const lines = content.split("\n");
-
-    const records: CITRecord[] = [];
-
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-
-      // Check if this line contains our contract code
-      if (!line.includes(`"${contractCode}"`)) continue;
-
-      const record = parseCITRow(line);
-      if (record) {
-        records.push(record);
-      }
-    }
-
-    return records;
-  } catch {
-    return [];
-  }
-}
+const CACHE_DURATION = 60 * 60 * 1000; // 1 hour
 
 async function fetchAllData(contractCode: string): Promise<CITRecord[]> {
   const cacheKey = `cit_${contractCode}`;
@@ -58,29 +14,8 @@ async function fetchAllData(contractCode: string): Promise<CITRecord[]> {
     return cached.data;
   }
 
-  // CIT data goes back to 2006
-  const currentYear = new Date().getFullYear();
-  const years: number[] = [];
-  for (let y = 2006; y <= currentYear; y++) {
-    years.push(y);
-  }
-
-  const allRecords: CITRecord[] = [];
-
-  const batchSize = 4;
-  for (let i = 0; i < years.length; i += batchSize) {
-    const batch = years.slice(i, i + batchSize);
-    const batchResults = await Promise.all(
-      batch.map(year => fetchYearData(year, contractCode))
-    );
-    for (const records of batchResults) {
-      allRecords.push(...records);
-    }
-  }
-
-  allRecords.sort((a, b) => a.date.localeCompare(b.date));
+  const allRecords = await fetchCITHistory(contractCode);
   cache.set(cacheKey, { data: allRecords, timestamp: Date.now() });
-
   return allRecords;
 }
 

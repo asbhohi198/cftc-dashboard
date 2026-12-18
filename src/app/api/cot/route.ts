@@ -1,86 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import JSZip from "jszip";
-import { CFTC_CONTRACTS, ContractId, COTRecord, parseRow, parseTFFRow, getYearsToFetch, getCFTCUrl, ReportType } from "@/lib/cftc";
+import { CFTC_CONTRACTS, ContractId, COTRecord, ReportType } from "@/lib/cftc";
+import { fetchCOTHistory } from "@/lib/fetch-cot";
 
 // In-memory cache - exported for cache clearing
 export const cotCache: Map<string, { data: COTRecord[]; timestamp: number }> = new Map();
-const CACHE_DURATION = 6 * 60 * 60 * 1000; // 6 hours
+const CACHE_DURATION = 60 * 60 * 1000; // 1 hour
 
-async function fetchYearData(year: number, contractCode: string, reportType: ReportType): Promise<COTRecord[]> {
-  const url = getCFTCUrl(year, reportType);
-
-  try {
-    const response = await fetch(url, {
-      headers: { "Accept-Encoding": "gzip, deflate" },
-    });
-
-    if (!response.ok) {
-      console.error(`Failed to fetch ${url}: ${response.status}`);
-      return [];
-    }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const zip = await JSZip.loadAsync(arrayBuffer);
-
-    // Find the txt file in the zip
-    const txtFile = Object.keys(zip.files).find(name => name.endsWith('.txt'));
-    if (!txtFile) {
-      console.error(`No txt file found in ${url}`);
-      return [];
-    }
-
-    const content = await zip.files[txtFile].async("string");
-    const lines = content.split("\n");
-
-    const records: COTRecord[] = [];
-
-    // Skip header row
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line) continue;
-
-      // Check if this row is for our contract
-      // TFF report has unquoted codes, disaggregated has quoted codes
-      const hasContract = reportType === "tff"
-        ? line.includes(`,${contractCode},`) || line.includes(`,${contractCode} ,`)
-        : line.includes(`"${contractCode}"`);
-
-      if (!hasContract) continue;
-
-      // Use appropriate parser based on report type
-      const record = reportType === "tff" ? parseTFFRow(line) : parseRow(line);
-      if (record) {
-        records.push(record);
-      }
-    }
-
-    return records;
-  } catch (error) {
-    console.error(`Error fetching ${url}:`, error);
-    return [];
-  }
-}
-
-async function fetchAllData(contractCode: string, reportType: ReportType): Promise<COTRecord[]> {
-  const years = getYearsToFetch();
-  const allRecords: COTRecord[] = [];
-
-  // Fetch all years in parallel (batched to avoid overwhelming)
-  const batchSize = 4;
-  for (let i = 0; i < years.length; i += batchSize) {
-    const batch = years.slice(i, i + batchSize);
-    const batchResults = await Promise.all(
-      batch.map(year => fetchYearData(year, contractCode, reportType))
-    );
-    for (const records of batchResults) {
-      allRecords.push(...records);
-    }
-  }
-
-  // Sort by date ascending
-  allRecords.sort((a, b) => a.date.localeCompare(b.date));
-
-  return allRecords;
+async function fetchAllData(contractCode: string, reportType: Exclude<ReportType, "matif">, refresh = false): Promise<COTRecord[]> {
+  return fetchCOTHistory(contractCode, reportType, { refresh });
 }
 
 export async function GET(request: NextRequest) {
@@ -157,7 +84,7 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const data = await fetchAllData(contract.code, contract.reportType);
+    const data = await fetchAllData(contract.code, contract.reportType, forceRefresh);
 
     // Update cache
     cotCache.set(cacheKey, { data, timestamp: Date.now() });

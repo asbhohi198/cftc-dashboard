@@ -1055,12 +1055,13 @@ export async function GET(request: NextRequest) {
     // For non-test mode, filter by frequency/day
     if (!testMode && !subId) {
       const today = new Date();
-      const isFriday = today.getDay() === 5;
+      // COT is published Wednesday and Friday at 3:30pm ET. Cron runs at 21:30 UTC.
+      const isReleaseDay = today.getDay() === 3 || today.getDay() === 5;
       const hour = today.getHours();
 
       subsToProcess = subsToProcess.filter((sub) => {
         if (sub.frequency === "daily") return true;
-        if (sub.frequency === "weekly" && isFriday && hour >= 16) return true;
+        if (sub.frequency === "weekly" && isReleaseDay && hour >= 16) return true;
         return false;
       });
     }
